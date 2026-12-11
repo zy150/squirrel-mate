@@ -9,7 +9,7 @@
 </p>
 
 
-https://github.com/user-attachments/assets/ea1bb9b9-0c3e-40a6-aeb7-162c04a5262b
+
 
 
 <p align="center">
@@ -22,6 +22,10 @@ https://github.com/user-attachments/assets/ea1bb9b9-0c3e-40a6-aeb7-162c04a5262b
 一键安装/卸载雾凇与白霜词库、万象离线语法模型、实时候选栏皮肤预览、社区皮肤 YAML 导入分享、按软件自动切换英文，以及 iCloud Drive 备份同步。
 
 > 纯原生 Swift 6 + SwiftUI 打造（零第三方依赖），不修改你的词库源码，严格遵循 Rime `*.custom.yaml` 无损补丁机制。
+
+
+https://github.com/user-attachments/assets/ea1bb9b9-0c3e-40a6-aeb7-162c04a5262b
+
 
 ---
 
