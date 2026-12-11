@@ -12,3 +12,6 @@ dist/
 # macOS
 .DS_Store
 *.swp
+
+# Local AI Agent Guide (never push to GitHub)
+AGENTS.md
