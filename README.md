@@ -8,6 +8,10 @@
   <strong>零 YAML 焦虑的 macOS 鼠须管（Rime Squirrel）可视化伴侣</strong>
 </p>
 
+
+https://github.com/user-attachments/assets/ea1bb9b9-0c3e-40a6-aeb7-162c04a5262b
+
+
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14.0%2B-black?logo=apple" alt="macOS 14+" />
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6" />
