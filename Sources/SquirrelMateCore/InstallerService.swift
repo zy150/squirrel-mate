@@ -429,3 +429,414 @@ public enum RimeInstallerService {
         return nil
     }
 }
+
+// MARK: - Dictionary Version Detection & Remote Update Checker
+
+public struct InstalledDictionaryMetadata: Codable, Equatable, Sendable {
+    public let packageID: String
+    public let version: String
+    public let publishedDate: String?
+    public let installedAt: Date
+
+    public init(packageID: String, version: String, publishedDate: String? = nil, installedAt: Date = Date()) {
+        self.packageID = packageID
+        self.version = version
+        self.publishedDate = publishedDate
+        self.installedAt = installedAt
+    }
+}
+
+public enum DictionaryUpdateStatus: Equatable, Sendable {
+    case upToDate
+    case updateAvailable
+    case unknownLocalVersion
+}
+
+public struct DictionaryUpdateCheckResult: Equatable, Sendable {
+    public let package: DictionaryPackageOption
+    public let localVersion: String?
+    public let remoteVersion: String
+    public let remotePublishedDate: String?
+    public let releaseNotesURL: URL?
+    public let status: DictionaryUpdateStatus
+
+    public init(
+        package: DictionaryPackageOption,
+        localVersion: String?,
+        remoteVersion: String,
+        remotePublishedDate: String? = nil,
+        releaseNotesURL: URL? = nil,
+        status: DictionaryUpdateStatus
+    ) {
+        self.package = package
+        self.localVersion = localVersion
+        self.remoteVersion = remoteVersion
+        self.remotePublishedDate = remotePublishedDate
+        self.releaseNotesURL = releaseNotesURL
+        self.status = status
+    }
+}
+
+public enum DictionaryUpdateError: LocalizedError, Sendable {
+    case unsupportedPackage
+    case networkFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedPackage:
+            return "自定义词库暂不支持自动检查版本，可直接导入或更新。"
+        case .networkFailed(let msg):
+            return "检查远程版本失败：\(msg)"
+        }
+    }
+}
+
+public enum DictionaryVersionService {
+    public static let metadataFileName = ".squirrelmate_dict_meta.json"
+
+    public static func loadMetadata(from rimeDir: URL) -> InstalledDictionaryMetadata? {
+        let url = rimeDir.appendingPathComponent(metadataFileName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(InstalledDictionaryMetadata.self, from: data)
+    }
+
+    public static func saveMetadata(_ metadata: InstalledDictionaryMetadata, to rimeDir: URL) throws {
+        try FileManager.default.createDirectory(at: rimeDir, withIntermediateDirectories: true)
+        let url = rimeDir.appendingPathComponent(metadataFileName)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(metadata)
+        try data.write(to: url, options: .atomic)
+    }
+
+    /// Detects the installed dictionary version from SquirrelMate metadata, YAML `version:` headers, or schema mtime.
+    public static func detectLocalVersion(for package: DictionaryPackageOption, in rimeDir: URL) -> String? {
+        if let meta = loadMetadata(from: rimeDir),
+           meta.packageID == package.rawValue,
+           !meta.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return meta.version
+        }
+
+        let fm = FileManager.default
+        var candidateFiles: [URL] = []
+        var fallbackSchemaFile: URL? = nil
+
+        switch package {
+        case .rimeIce:
+            let schemaURL = rimeDir.appendingPathComponent("rime_ice.schema.yaml")
+            fallbackSchemaFile = schemaURL
+            candidateFiles.append(rimeDir.appendingPathComponent("rime_ice.dict.yaml"))
+            candidateFiles.append(schemaURL)
+            let cnDicts = rimeDir.appendingPathComponent("cn_dicts")
+            if let items = try? fm.contentsOfDirectory(at: cnDicts, includingPropertiesForKeys: nil) {
+                candidateFiles.append(contentsOf: items.filter { $0.lastPathComponent.hasSuffix(".dict.yaml") })
+            }
+        case .rimeFrost:
+            let schemaURL = rimeDir.appendingPathComponent("rime_frost.schema.yaml")
+            fallbackSchemaFile = schemaURL
+            candidateFiles.append(rimeDir.appendingPathComponent("rime_frost.dict.yaml"))
+            candidateFiles.append(schemaURL)
+            let cnDictsD = rimeDir.appendingPathComponent("cn_dicts_d")
+            if let items = try? fm.contentsOfDirectory(at: cnDictsD, includingPropertiesForKeys: nil) {
+                candidateFiles.append(contentsOf: items.filter { $0.lastPathComponent.hasSuffix(".dict.yaml") })
+            }
+        case .customZip:
+            if let items = try? fm.contentsOfDirectory(at: rimeDir, includingPropertiesForKeys: nil) {
+                let schemas = items.filter { $0.lastPathComponent.hasSuffix(".schema.yaml") }
+                candidateFiles.append(contentsOf: schemas)
+                fallbackSchemaFile = schemas.first
+            }
+        }
+
+        var latestDate: String? = nil
+        var fallbackVersionText: String? = nil
+
+        for fileURL in candidateFiles {
+            guard let rawVer = readYAMLHeaderVersion(from: fileURL) else { continue }
+            if let normalized = extractNormalizedDate(from: rawVer) {
+                if latestDate == nil || normalized > latestDate! {
+                    latestDate = normalized
+                }
+            } else if fallbackVersionText == nil {
+                fallbackVersionText = rawVer
+            }
+        }
+
+        if let latestDate {
+            return latestDate
+        }
+        if let fallbackVersionText {
+            return fallbackVersionText
+        }
+
+        // Last resort: schema file modification date
+        if let schemaFile = fallbackSchemaFile,
+           fm.fileExists(atPath: schemaFile.path),
+           let attrs = try? fm.attributesOfItem(atPath: schemaFile.path),
+           let modDate = attrs[.modificationDate] as? Date {
+            return formatYYYYMMDD(modDate)
+        }
+
+        return nil
+    }
+
+    /// Reads the `version:` value from only the first 4 KB of a YAML/dict file so huge `.dict.yaml` files stay instant.
+    public static func readYAMLHeaderVersion(from fileURL: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 4096),
+              let head = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        for rawLine in head.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed == "..." { break }
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            guard trimmed.hasPrefix("version:") else { continue }
+            var val = String(trimmed.dropFirst("version:".count))
+            if let commentRange = val.range(of: " #") {
+                val = String(val[..<commentRange.lowerBound])
+            }
+            val = val.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")),
+               val.count >= 2 {
+                val = String(val.dropFirst().dropLast())
+            }
+            if !val.isEmpty {
+                return val
+            }
+        }
+        return nil
+    }
+
+    /// Normalizes common date-like version strings (`2026.01.06`, `2026-1-6`, `20260106`, ISO8601) to `YYYY-MM-DD`.
+    public static func extractNormalizedDate(from raw: String) -> String? {
+        let ns = raw as NSString
+        let range = NSRange(location: 0, length: ns.length)
+
+        if let regex = try? NSRegularExpression(pattern: #"(20\d{2})[-./](\d{1,2})[-./](\d{1,2})"#),
+           let match = regex.firstMatch(in: raw, range: range),
+           let y = Int(ns.substring(with: match.range(at: 1))),
+           let m = Int(ns.substring(with: match.range(at: 2))),
+           let d = Int(ns.substring(with: match.range(at: 3))),
+           (1...12).contains(m), (1...31).contains(d) {
+            return String(format: "%04d-%02d-%02d", y, m, d)
+        }
+
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])(20\d{2})(\d{2})(\d{2})(?:[^0-9]|$)"#),
+           let match = regex.firstMatch(in: raw, range: range),
+           let y = Int(ns.substring(with: match.range(at: 1))),
+           let m = Int(ns.substring(with: match.range(at: 2))),
+           let d = Int(ns.substring(with: match.range(at: 3))),
+           (1...12).contains(m), (1...31).contains(d) {
+            return String(format: "%04d-%02d-%02d", y, m, d)
+        }
+
+        return nil
+    }
+
+    public static func compareVersions(
+        local: String?,
+        remote: String,
+        remotePublishedDate: String? = nil
+    ) -> DictionaryUpdateStatus {
+        guard let localTrimmed = local?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !localTrimmed.isEmpty else {
+            return .unknownLocalVersion
+        }
+        let remoteTrimmed = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let normLocal = localTrimmed.lowercased().replacingOccurrences(of: ".", with: "-")
+        let normRemote = remoteTrimmed.lowercased().replacingOccurrences(of: ".", with: "-")
+        if normLocal == normRemote {
+            return .upToDate
+        }
+
+        let localDate = extractNormalizedDate(from: localTrimmed)
+        let remoteDate = extractNormalizedDate(from: remoteTrimmed)
+            ?? remotePublishedDate.flatMap { extractNormalizedDate(from: $0) }
+
+        if let l = localDate, let r = remoteDate {
+            return l >= r ? .upToDate : .updateAvailable
+        }
+
+        return .unknownLocalVersion
+    }
+
+    /// Queries the latest remote version for `rime-ice` or `rime-frost` without downloading the archive.
+    public static func checkForUpdates(
+        package: DictionaryPackageOption,
+        source: RimeIceDownloadSource,
+        rimeDir: URL
+    ) async throws -> DictionaryUpdateCheckResult {
+        guard package != .customZip else {
+            throw DictionaryUpdateError.unsupportedPackage
+        }
+
+        let localVersion = detectLocalVersion(for: package, in: rimeDir)
+
+        switch package {
+        case .rimeIce:
+            let remote = try await fetchLatestRimeIceRelease(source: source)
+            let status = compareVersions(
+                local: localVersion,
+                remote: remote.version,
+                remotePublishedDate: remote.publishedDate
+            )
+            return DictionaryUpdateCheckResult(
+                package: package,
+                localVersion: localVersion,
+                remoteVersion: remote.version,
+                remotePublishedDate: remote.publishedDate,
+                releaseNotesURL: remote.url,
+                status: status
+            )
+        case .rimeFrost:
+            let remote = try await fetchLatestRimeFrostCommit()
+            let status = compareVersions(
+                local: localVersion,
+                remote: remote.version,
+                remotePublishedDate: remote.publishedDate
+            )
+            return DictionaryUpdateCheckResult(
+                package: package,
+                localVersion: localVersion,
+                remoteVersion: remote.version,
+                remotePublishedDate: remote.publishedDate,
+                releaseNotesURL: remote.url,
+                status: status
+            )
+        case .customZip:
+            throw DictionaryUpdateError.unsupportedPackage
+        }
+    }
+
+    private struct RemoteVersionInfo {
+        let version: String
+        let publishedDate: String?
+        let url: URL?
+    }
+
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }
+
+    private static func fetchLatestRimeIceRelease(source: RimeIceDownloadSource) async throws -> RemoteVersionInfo {
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+
+        // 1. Primary: GitHub Releases API (exact release tag + published_at)
+        if let apiURL = URL(string: "https://api.github.com/repos/iDvel/rime-ice/releases/latest") {
+            var req = URLRequest(url: apiURL)
+            req.setValue("SquirrelMate/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = json["tag_name"] as? String, !tag.isEmpty {
+                let published = (json["published_at"] as? String).flatMap { extractNormalizedDate(from: $0) }
+                let htmlURL = (json["html_url"] as? String).flatMap { URL(string: $0) }
+                let displayVersion = (extractNormalizedDate(from: tag) == nil && published != nil) ? published! : tag
+                return RemoteVersionInfo(version: displayVersion, publishedDate: published, url: htmlURL)
+            }
+        }
+
+        // 2. Fallback: HEAD request to NJU mirror or GitHub redirect
+        let fallbackURLString = (source == .njuMirror)
+            ? "https://mirror.nju.edu.cn/github-release/iDvel/rime-ice/LatestRelease/full.zip"
+            : "https://github.com/iDvel/rime-ice/releases/latest"
+        guard let fallbackURL = URL(string: fallbackURLString) else {
+            throw DictionaryUpdateError.networkFailed("无法构造检查更新地址")
+        }
+        var headReq = URLRequest(url: fallbackURL)
+        headReq.httpMethod = "HEAD"
+        headReq.setValue("SquirrelMate/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+
+        let (_, resp): (Data, URLResponse)
+        do {
+            (_, resp) = try await session.data(for: headReq)
+        } catch {
+            throw DictionaryUpdateError.networkFailed(error.localizedDescription)
+        }
+
+        if let http = resp as? HTTPURLResponse {
+            if let finalURL = http.url, finalURL.path.contains("/releases/tag/") {
+                let tag = finalURL.lastPathComponent
+                if !tag.isEmpty && tag != "latest" {
+                    return RemoteVersionInfo(version: tag, publishedDate: extractNormalizedDate(from: tag), url: finalURL)
+                }
+            }
+            if let lastMod = http.value(forHTTPHeaderField: "Last-Modified"),
+               let date = parseHTTPDate(lastMod) {
+                let formatted = formatYYYYMMDD(date)
+                return RemoteVersionInfo(
+                    version: formatted,
+                    publishedDate: formatted,
+                    url: URL(string: "https://github.com/iDvel/rime-ice/releases/latest")
+                )
+            }
+            if !(200..<400).contains(http.statusCode) {
+                throw DictionaryUpdateError.networkFailed("HTTP \(http.statusCode)")
+            }
+        }
+
+        throw DictionaryUpdateError.networkFailed("未能解析远程版本信息")
+    }
+
+    private static func fetchLatestRimeFrostCommit() async throws -> RemoteVersionInfo {
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+
+        guard let apiURL = URL(string: "https://api.github.com/repos/gaboolic/rime-frost/commits/master") else {
+            throw DictionaryUpdateError.networkFailed("无效的检查地址")
+        }
+        var req = URLRequest(url: apiURL)
+        req.setValue("SquirrelMate/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        let (data, resp): (Data, URLResponse)
+        do {
+            (data, resp) = try await session.data(for: req)
+        } catch {
+            throw DictionaryUpdateError.networkFailed(error.localizedDescription)
+        }
+
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            throw DictionaryUpdateError.networkFailed("HTTP \(code)")
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sha = json["sha"] as? String, !sha.isEmpty else {
+            throw DictionaryUpdateError.networkFailed("未能解析白霜拼音提交记录")
+        }
+
+        let shortSHA = String(sha.prefix(7))
+        let commit = json["commit"] as? [String: Any]
+        let committer = commit?["committer"] as? [String: Any]
+        let dateStr = (committer?["date"] as? String).flatMap { extractNormalizedDate(from: $0) }
+        let htmlURL = (json["html_url"] as? String).flatMap { URL(string: $0) }
+        let versionLabel = dateStr.map { "\($0) (\(shortSHA))" } ?? shortSHA
+        return RemoteVersionInfo(version: versionLabel, publishedDate: dateStr, url: htmlURL)
+    }
+
+    private static func parseHTTPDate(_ raw: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter.date(from: raw)
+    }
+
+    private static func formatYYYYMMDD(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+}

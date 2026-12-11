@@ -24,12 +24,20 @@ struct SchemaAndDictPanel: View {
         }
     }
 
+    private var installedDictBadgeText: String {
+        guard let name = vm.diagnosis.installedDictName else { return "当前未安装" }
+        if let ver = vm.diagnosis.installedDictVersion, !ver.isEmpty {
+            return "当前已装：\(name) · \(ver)"
+        }
+        return "当前已装：\(name)"
+    }
+
     private var dictActionButtonTitle: String {
         switch vm.selectedDictPackage {
         case .customZip: return "安装自定义词库"
         case .rimeIce, .rimeFrost:
             if isSelectedDictAlreadyInstalled {
-                return "检查更新"
+                return vm.isCheckingDictUpdate ? "检查中…" : "检查更新"
             }
             return vm.diagnosis.installedDictName != nil ? "切换并安装" : "一键安装"
         }
@@ -167,7 +175,7 @@ struct SchemaAndDictPanel: View {
                             HStack(spacing: 6) {
                                 Text("拼音词库方案")
                                     .font(.headline)
-                                Text(vm.diagnosis.installedDictName.map { "当前已装：\($0)" } ?? "当前未安装")
+                                Text(installedDictBadgeText)
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(vm.diagnosis.installedDictName != nil ? Color.green : Color.orange)
                                     .padding(.horizontal, 7)
@@ -199,16 +207,27 @@ struct SchemaAndDictPanel: View {
                             Button {
                                 if vm.selectedDictPackage == .customZip && vm.rimeIceCustomURL.trimmingCharacters(in: .whitespaces).isEmpty {
                                     vm.importLocalRimeIceZip()
+                                } else if isSelectedDictAlreadyInstalled {
+                                    Task { await vm.checkDictionaryUpdate() }
                                 } else {
                                     Task { await vm.downloadAndInstallRimeIce() }
                                 }
                             } label: {
-                                Label(
-                                    dictActionButtonTitle,
-                                    systemImage: isSelectedDictAlreadyInstalled ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill"
-                                )
+                                if vm.isCheckingDictUpdate {
+                                    HStack(spacing: 6) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("检查中…")
+                                    }
+                                } else {
+                                    Label(
+                                        dictActionButtonTitle,
+                                        systemImage: isSelectedDictAlreadyInstalled ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill"
+                                    )
+                                }
                             }
                             .buttonStyle(.borderedProminent)
+                            .disabled(vm.isCheckingDictUpdate)
                         }
                     }
 
@@ -230,10 +249,17 @@ struct SchemaAndDictPanel: View {
 
                     if vm.isInstallingRimeIce {
                         progressBanner(progress: vm.rimeIceProgress, fallbackText: vm.rimeIceStatusMessage ?? "正在下载并安装词库…")
-                    } else if let msg = vm.rimeIceStatusMessage {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    } else {
+                        if let result = vm.dictUpdateCheckResult, result.package == vm.selectedDictPackage {
+                            dictUpdateResultBanner(result)
+                        } else if let checkErr = vm.dictUpdateCheckError {
+                            dictUpdateErrorBanner(checkErr)
+                        }
+                        if let msg = vm.rimeIceStatusMessage {
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -432,6 +458,113 @@ struct SchemaAndDictPanel: View {
         }
         .padding(10)
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func dictUpdateResultBanner(_ result: DictionaryUpdateCheckResult) -> some View {
+        let accent: Color = {
+            switch result.status {
+            case .upToDate: return .green
+            case .updateAvailable: return .accentColor
+            case .unknownLocalVersion: return .orange
+            }
+        }()
+        let iconName: String = {
+            switch result.status {
+            case .upToDate: return "checkmark.circle.fill"
+            case .updateAvailable: return "arrow.down.circle.fill"
+            case .unknownLocalVersion: return "info.circle.fill"
+            }
+        }()
+        let headline: String = {
+            switch result.status {
+            case .upToDate: return "已是最新版本"
+            case .updateAvailable: return "发现新版本：\(result.remoteVersion)"
+            case .unknownLocalVersion: return "远程最新版本：\(result.remoteVersion)"
+            }
+        }()
+        let detail: String = {
+            let localText = result.localVersion ?? "未识别"
+            switch result.status {
+            case .upToDate:
+                return "本地版本：\(localText) · 远程最新：\(result.remoteVersion)"
+            case .updateAvailable:
+                return "当前本地版本：\(localText) → 可更新至 \(result.remoteVersion)"
+            case .unknownLocalVersion:
+                return "当前本地版本：\(localText)（无法自动比对，可自行决定是否更新）"
+            }
+        }()
+
+        HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .foregroundStyle(accent)
+                .font(.body)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(.callout.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            switch result.status {
+            case .upToDate:
+                Button("重新安装") {
+                    Task { await vm.downloadAndInstallRimeIce() }
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            case .updateAvailable:
+                Button("立即更新") {
+                    Task { await vm.downloadAndInstallRimeIce() }
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+            case .unknownLocalVersion:
+                Button("更新到最新") {
+                    Task { await vm.downloadAndInstallRimeIce() }
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(10)
+        .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(accent.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func dictUpdateErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检查更新失败")
+                    .font(.callout.weight(.semibold))
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("重试") {
+                Task { await vm.checkDictionaryUpdate() }
+            }
+            .controlSize(.small)
+            Button("直接下载覆盖") {
+                Task { await vm.downloadAndInstallRimeIce() }
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.22), lineWidth: 1)
+        )
     }
 
     @ViewBuilder

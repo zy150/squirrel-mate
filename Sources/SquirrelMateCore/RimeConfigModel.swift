@@ -11,6 +11,7 @@ public struct EnvironmentDiagnosis: Equatable, Sendable {
     public var rimeIceVersion: String?
     public var rimeFrostInstalled: Bool
     public var installedDictName: String?
+    public var installedDictVersion: String?
     public var wanxiangGramInstalled: Bool
     public var wanxiangGramSizeBytes: Int64
 
@@ -25,6 +26,7 @@ public struct EnvironmentDiagnosis: Equatable, Sendable {
         rimeIceVersion: String? = nil,
         rimeFrostInstalled: Bool = false,
         installedDictName: String? = nil,
+        installedDictVersion: String? = nil,
         wanxiangGramInstalled: Bool = false,
         wanxiangGramSizeBytes: Int64 = 0
     ) {
@@ -38,6 +40,7 @@ public struct EnvironmentDiagnosis: Equatable, Sendable {
         self.rimeIceVersion = rimeIceVersion
         self.rimeFrostInstalled = rimeFrostInstalled
         self.installedDictName = installedDictName
+        self.installedDictVersion = installedDictVersion
         self.wanxiangGramInstalled = wanxiangGramInstalled
         self.wanxiangGramSizeBytes = wanxiangGramSizeBytes
     }

@@ -48,6 +48,19 @@ public enum RimeConfigManager {
             return nil
         }()
 
+        let detectedDictVersion: String? = {
+            if rimeFrostExists {
+                return DictionaryVersionService.detectLocalVersion(for: .rimeFrost, in: rimeDir)
+            }
+            if rimeIceExists {
+                return DictionaryVersionService.detectLocalVersion(for: .rimeIce, in: rimeDir)
+            }
+            if detectedDictName != nil {
+                return DictionaryVersionService.detectLocalVersion(for: .customZip, in: rimeDir)
+            }
+            return nil
+        }()
+
         let gramURL = rimeDir.appendingPathComponent(wanxiangGramFileName)
         var gramExists = false
         var gramSize: Int64 = 0
@@ -69,6 +82,7 @@ public enum RimeConfigManager {
             rimeIceVersion: rimeIceVer,
             rimeFrostInstalled: rimeFrostExists,
             installedDictName: detectedDictName,
+            installedDictVersion: detectedDictVersion,
             wanxiangGramInstalled: gramExists,
             wanxiangGramSizeBytes: gramSize
         )

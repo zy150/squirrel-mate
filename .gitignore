@@ -15,3 +15,7 @@ dist/
 
 # Local AI Agent Guide (never push to GitHub)
 AGENTS.md
+
+# Local screen recordings / demo videos (upload via GitHub attachments instead)
+*.mov
+demo.mp4

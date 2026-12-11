@@ -9,14 +9,14 @@ public enum DeployOutcome: Equatable, Sendable {
         switch self {
         case .deployedLive(_, let code):
             if code == 0 {
-                return "✅ 配置已保存并通知鼠须管重新部署生效！"
+                return "配置已保存并生效"
             } else {
-                return "⚠️ 配置已写入，但鼠须管重载返回状态码 \(code)，可手动在顶部输入法菜单点击「重新部署」。"
+                return "配置已写入，鼠须管重载返回 \(code)，请手动点击「重新部署」"
             }
         case .savedToSandbox:
-            return "🧪 已写入沙盒目录（沙盒隔离模式不触发系统鼠须管重载）"
+            return "已写入沙盒目录（未触发系统重载）"
         case .savedWithoutSquirrelBinary:
-            return "✅ 配置已保存至 Rime 目录（未检测到鼠须管主程序，跳过自动重载）"
+            return "配置已保存（未检测到鼠须管，跳过重载）"
         }
     }
 }

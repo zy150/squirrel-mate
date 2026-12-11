@@ -820,4 +820,60 @@ struct SquirrelMateTests {
         #expect(scanned?.bundleID == "com.jetbrains.pycharm")
         #expect(scanned?.category == .terminalAndIDE)
     }
+
+    // MARK: - 12. Dictionary Labels & Version Detection / Comparison
+
+    @Test("DictionaryPackageOption keeps concise titles with only recommended badge")
+    func dictionaryPackageConciseTitles() {
+        #expect(DictionaryPackageOption.rimeIce.title == "雾凇拼音（推荐）")
+        #expect(DictionaryPackageOption.rimeFrost.title == "白霜拼音")
+        #expect(DictionaryPackageOption.customZip.title == "自定义词库")
+    }
+
+    @Test("DictionaryVersionService normalizes dates and compares local vs remote versions accurately")
+    func dictionaryVersionComparison() {
+        #expect(DictionaryVersionService.extractNormalizedDate(from: "2026.01.06") == "2026-01-06")
+        #expect(DictionaryVersionService.extractNormalizedDate(from: "2026-4-6") == "2026-04-06")
+        #expect(DictionaryVersionService.extractNormalizedDate(from: "v20260406") == "2026-04-06")
+        #expect(DictionaryVersionService.extractNormalizedDate(from: "2026-04-06T08:30:00Z") == "2026-04-06")
+
+        #expect(DictionaryVersionService.compareVersions(local: "2026-04-06", remote: "2026.04.06") == .upToDate)
+        #expect(DictionaryVersionService.compareVersions(local: "2026-05-01", remote: "2026.04.06") == .upToDate)
+        #expect(DictionaryVersionService.compareVersions(local: "2026-01-06", remote: "2026.04.06") == .updateAvailable)
+        #expect(DictionaryVersionService.compareVersions(local: "2026-01-06", remote: "nightly", remotePublishedDate: "2026-04-06") == .updateAvailable)
+        #expect(DictionaryVersionService.compareVersions(local: nil, remote: "2026.04.06") == .unknownLocalVersion)
+    }
+
+    @Test("DictionaryVersionService detects latest local YAML dict version and prefers saved metadata")
+    func dictionaryLocalVersionDetection() throws {
+        let tempRoot = try makeTempDir(prefix: "DictVersion")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let cnDicts = tempRoot.appendingPathComponent("cn_dicts")
+        try FileManager.default.createDirectory(at: cnDicts, withIntermediateDirectories: true)
+        try """
+        schema:
+          schema_id: rime_ice
+          version: "2024-02-21"
+        """.write(to: tempRoot.appendingPathComponent("rime_ice.schema.yaml"), atomically: true, encoding: .utf8)
+        try """
+        ---
+        name: base
+        version: "2026-04-06"
+        ...
+        测试\tce shi
+        """.write(to: cnDicts.appendingPathComponent("base.dict.yaml"), atomically: true, encoding: .utf8)
+
+        let detectedFromYAML = DictionaryVersionService.detectLocalVersion(for: .rimeIce, in: tempRoot)
+        #expect(detectedFromYAML == "2026-04-06")
+
+        let diag = RimeConfigManager.diagnoseEnvironment(rimeDir: tempRoot, isSandbox: true)
+        #expect(diag.installedDictVersion == "2026-04-06")
+
+        // Saved metadata takes precedence
+        let meta = InstalledDictionaryMetadata(packageID: DictionaryPackageOption.rimeIce.rawValue, version: "2026.05.10", publishedDate: "2026-05-10")
+        try DictionaryVersionService.saveMetadata(meta, to: tempRoot)
+        let detectedFromMeta = DictionaryVersionService.detectLocalVersion(for: .rimeIce, in: tempRoot)
+        #expect(detectedFromMeta == "2026.05.10")
+    }
 }

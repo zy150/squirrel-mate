@@ -114,10 +114,20 @@ public final class AppViewModel {
     public var customPhrases: [CustomPhraseEntry] = []
 
     // Installer & downloader state
-    public var selectedDictPackage: DictionaryPackageOption = .rimeIce
+    public var selectedDictPackage: DictionaryPackageOption = .rimeIce {
+        didSet {
+            if dictUpdateCheckResult?.package != selectedDictPackage {
+                dictUpdateCheckResult = nil
+                dictUpdateCheckError = nil
+            }
+        }
+    }
     public var rimeIceSource: RimeIceDownloadSource = .githubOfficial
     public var rimeIceCustomURL: String = RimeIceDownloadSource.customMirror.defaultURLString
     public var preserveCustomOnInstall: Bool = true
+    public var isCheckingDictUpdate: Bool = false
+    public var dictUpdateCheckResult: DictionaryUpdateCheckResult?
+    public var dictUpdateCheckError: String?
     public var isInstallingRimeIce: Bool = false
     public var rimeIceProgress: DownloadProgress?
     public var rimeIceStatusMessage: String?
@@ -248,7 +258,7 @@ public final class AppViewModel {
         profileStore = ProfileStore(fileURL: CloudSyncPaths.profilesFileURL(useICloud: enabled))
         snapshots = backupManager.listSnapshots()
         profiles = profileStore.loadProfiles()
-        showToast(enabled ? "☁️ 已切换至 iCloud Drive 同步备份与预设" : "已切换回本机 Application Support 目录")
+        showToast(enabled ? "已开启 iCloud Drive 同步" : "已切换回本地存储")
     }
 
     public func openSystemKeyboardSettings() {
@@ -300,7 +310,7 @@ public final class AppViewModel {
         }
         config.cornerRadius = imported.cornerRadius
         config.hilitedCornerRadius = imported.hilitedCornerRadius
-        showToast("✅ 已导入皮肤「\(imported.name)」并切换预览，点击「保存并生效」应用")
+        showToast("已导入皮肤「\(imported.name)」，保存后生效")
     }
 
     public func revertUnsavedChanges() {
@@ -433,20 +443,56 @@ public final class AppViewModel {
         showToast("已添加 Bundle ID: \(trimmed)")
     }
 
-    // MARK: - Rime-Ice 1-Click Installer
+    // MARK: - Dictionary Update Check & 1-Click Installer
+
+    public func checkDictionaryUpdate() async {
+        guard !isCheckingDictUpdate, !isInstallingRimeIce else { return }
+        let package = selectedDictPackage
+        let source = rimeIceSource
+        let dir = targetRimeDir
+
+        isCheckingDictUpdate = true
+        dictUpdateCheckError = nil
+        rimeIceStatusMessage = nil
+        defer { isCheckingDictUpdate = false }
+
+        do {
+            let result = try await DictionaryVersionService.checkForUpdates(
+                package: package,
+                source: source,
+                rimeDir: dir
+            )
+            dictUpdateCheckResult = result
+            switch result.status {
+            case .upToDate:
+                showToast("\(package.shortName)已是最新版本（\(result.remoteVersion)）")
+            case .updateAvailable:
+                showToast("发现 \(package.shortName) 新版本：\(result.remoteVersion)")
+            case .unknownLocalVersion:
+                showToast("远程最新版本：\(result.remoteVersion)")
+            }
+        } catch {
+            dictUpdateCheckResult = nil
+            dictUpdateCheckError = error.localizedDescription
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
 
     public func downloadAndInstallRimeIce() async {
         guard !isInstallingRimeIce else { return }
-        let urlStr = selectedDictPackage.downloadURL(for: rimeIceSource, customURL: rimeIceCustomURL)
+        let package = selectedDictPackage
+        let urlStr = package.downloadURL(for: rimeIceSource, customURL: rimeIceCustomURL)
 
         guard let url = URL(string: urlStr), url.scheme?.hasPrefix("http") == true else {
             showToast("请输入有效的 https:// 下载地址", isError: true)
             return
         }
 
+        let checkedRemote = (dictUpdateCheckResult?.package == package) ? dictUpdateCheckResult : nil
+
         isInstallingRimeIce = true
         rimeIceProgress = nil
-        rimeIceStatusMessage = "正在连接镜像源下载雾凇拼音 full.zip..."
+        rimeIceStatusMessage = "正在连接镜像源下载\(package.shortName)..."
         let downloader = FileDownloader()
         self.rimeIceDownloader = downloader
 
@@ -456,7 +502,7 @@ public final class AppViewModel {
         }
 
         do {
-            let downloadedZip = try await downloader.download(from: url, suggestedFileName: "rime-ice-full.zip") { prog in
+            let downloadedZip = try await downloader.download(from: url, suggestedFileName: "\(package.rawValue)-full.zip") { prog in
                 Task { @MainActor in
                     self.rimeIceProgress = prog
                     self.rimeIceStatusMessage = "正在下载：\(prog.formattedStatus)"
@@ -478,18 +524,44 @@ public final class AppViewModel {
                 )
             }.value
 
+            // Record installed dictionary version metadata for accurate future update checks
+            let installedVersion = checkedRemote?.remoteVersion
+                ?? DictionaryVersionService.detectLocalVersion(for: package, in: targetDir)
+                ?? ""
+            if !installedVersion.isEmpty {
+                let meta = InstalledDictionaryMetadata(
+                    packageID: package.rawValue,
+                    version: installedVersion,
+                    publishedDate: checkedRemote?.remotePublishedDate ?? DictionaryVersionService.extractNormalizedDate(from: installedVersion)
+                )
+                try? DictionaryVersionService.saveMetadata(meta, to: targetDir)
+            }
+
             reloadFromDisk()
             if config.primarySchemaID == "luna_pinyin_simp" || config.primarySchemaID == "luna_pinyin" {
                 config.primarySchemaID = "rime_ice"
             }
-            rimeIceStatusMessage = "✅ 雾凇拼音安装/更新完成！点击下方「保存并重新部署」即可生效。"
-            showToast("✅ 雾凇拼音已部署就绪（原有词频 userdb 已完整保留）")
+            dictUpdateCheckError = nil
+            if let checked = checkedRemote {
+                dictUpdateCheckResult = DictionaryUpdateCheckResult(
+                    package: package,
+                    localVersion: checked.remoteVersion,
+                    remoteVersion: checked.remoteVersion,
+                    remotePublishedDate: checked.remotePublishedDate,
+                    releaseNotesURL: checked.releaseNotesURL,
+                    status: .upToDate
+                )
+            } else {
+                dictUpdateCheckResult = nil
+            }
+            rimeIceStatusMessage = "\(package.shortName)已安装，点击「保存并生效」完成部署。"
+            showToast("\(package.shortName)已就绪")
         } catch InstallerError.cancelled {
             rimeIceStatusMessage = "已取消下载。"
-            showToast("已取消雾凇拼音下载")
+            showToast("已取消下载")
         } catch {
-            rimeIceStatusMessage = "❌ 安装失败：\(error.localizedDescription)"
-            showToast("雾凇安装失败：\(error.localizedDescription)", isError: true)
+            rimeIceStatusMessage = "安装失败：\(error.localizedDescription)"
+            showToast("安装失败：\(error.localizedDescription)", isError: true)
         }
     }
 
@@ -525,10 +597,10 @@ public final class AppViewModel {
                     )
                 }.value
                 reloadFromDisk()
-                rimeIceStatusMessage = "✅ 本地雾凇压缩包导入成功！请点击「保存并重新部署」。"
-                showToast("✅ 雾凇拼音本地导入成功")
+                rimeIceStatusMessage = "本地词库已导入，点击「保存并生效」完成部署。"
+                showToast("本地词库导入成功")
             } catch {
-                rimeIceStatusMessage = "❌ 导入失败：\(error.localizedDescription)"
+                rimeIceStatusMessage = "导入失败：\(error.localizedDescription)"
                 showToast("导入失败：\(error.localizedDescription)", isError: true)
             }
         }
@@ -578,13 +650,13 @@ public final class AppViewModel {
 
             diagnosis = RimeConfigManager.diagnoseEnvironment(rimeDir: targetRimeDir, isSandbox: isSandboxMode)
             config.enableWanxiangGrammar = true
-            wanxiangStatusMessage = "✅ 万象离线语法模型已就绪并已自动开启语法重排！请点击「保存并重新部署」。"
-            showToast("✅ 万象语法模型下载成功，已自动勾选启用")
+            wanxiangStatusMessage = "离线语法模型已就绪，点击「保存并生效」完成部署。"
+            showToast("离线语法模型已下载并启用")
         } catch InstallerError.cancelled {
             wanxiangStatusMessage = "已取消下载。"
-            showToast("已取消万象语法模型下载")
+            showToast("已取消下载")
         } catch {
-            wanxiangStatusMessage = "❌ 下载失败：\(error.localizedDescription)"
+            wanxiangStatusMessage = "下载失败：\(error.localizedDescription)"
             showToast("下载失败：\(error.localizedDescription)", isError: true)
         }
     }
@@ -614,10 +686,10 @@ public final class AppViewModel {
                 }.value
                 diagnosis = RimeConfigManager.diagnoseEnvironment(rimeDir: targetRimeDir, isSandbox: isSandboxMode)
                 config.enableWanxiangGrammar = true
-                wanxiangStatusMessage = "✅ 本地万象语法模型导入成功并已开启！请点击「保存并重新部署」。"
-                showToast("✅ 万象语法模型本地导入完成")
+                wanxiangStatusMessage = "离线语法模型已导入，点击「保存并生效」完成部署。"
+                showToast("离线语法模型导入完成")
             } catch {
-                wanxiangStatusMessage = "❌ 导入失败：\(error.localizedDescription)"
+                wanxiangStatusMessage = "导入失败：\(error.localizedDescription)"
                 showToast("导入失败：\(error.localizedDescription)", isError: true)
             }
         }
@@ -633,7 +705,7 @@ public final class AppViewModel {
                 note: "用户手动创建全量快照"
             )
             snapshots = backupManager.listSnapshots()
-            showToast("✅ 已创建备份快照：\(snap.id)")
+            showToast("已创建备份：\(snap.id)")
         } catch {
             showToast("创建备份失败：\(error.localizedDescription)", isError: true)
         }
@@ -643,7 +715,7 @@ public final class AppViewModel {
         do {
             try backupManager.restoreSnapshot(snapshot, to: targetRimeDir, createSafetySnapshot: true)
             reloadFromDisk()
-            showToast("✅ 已恢复至备份快照 \(snapshot.id)（点击「保存并重新部署」通知鼠须管生效）")
+            showToast("已恢复备份 \(snapshot.id)，保存后生效")
         } catch {
             showToast("恢复快照失败：\(error.localizedDescription)", isError: true)
         }
@@ -688,6 +760,8 @@ public final class AppViewModel {
     public func uninstallInstalledDictionary() {
         do {
             _ = try RimeInstallerService.uninstallDictionary(in: targetRimeDir, backupManager: backupManager)
+            dictUpdateCheckResult = nil
+            dictUpdateCheckError = nil
             reloadFromDisk()
             showToast("已卸载当前词库（已自动留存备份并保留你的个人词频）")
         } catch {
@@ -787,7 +861,7 @@ public final class AppViewModel {
             }
             try fm.createDirectory(at: sandboxDir, withIntermediateDirectories: true)
             switchTargetDirectory(to: sandboxDir)
-            showToast("🧪 已创建全新空白沙盒（模拟零配置新用户）")
+            showToast("已创建空白测试沙盒")
         } catch {
             showToast("创建空白沙盒失败：\(error.localizedDescription)", isError: true)
         }
@@ -802,7 +876,7 @@ public final class AppViewModel {
         do {
             try SquirrelDeployService.cloneConfigToSandbox(from: targetRimeDir, to: sandboxDir)
             switchTargetDirectory(to: sandboxDir)
-            showToast("🧪 已克隆当前配置并切换至测试沙盒")
+            showToast("已克隆当前配置到测试沙盒")
         } catch {
             showToast("创建沙盒失败：\(error.localizedDescription)", isError: true)
         }
@@ -831,7 +905,7 @@ public final class AppViewModel {
 
         if panel.runModal() == .OK, let folder = panel.url {
             switchTargetDirectory(to: folder.standardizedFileURL)
-            showToast("🧪 已切换至自定义沙盒目录：\(folder.lastPathComponent)")
+            showToast("已切换至沙盒目录：\(folder.lastPathComponent)")
         }
     }
 

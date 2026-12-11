@@ -11,9 +11,17 @@ public enum DictionaryPackageOption: String, CaseIterable, Identifiable, Sendabl
 
     public var title: String {
         switch self {
-        case .rimeIce: return "雾凇拼音（推荐 · 最全）"
-        case .rimeFrost: return "白霜拼音（精简 · 词频优化）"
-        case .customZip: return "自定义词库（链接 / 本地 .zip）"
+        case .rimeIce: return "雾凇拼音（推荐）"
+        case .rimeFrost: return "白霜拼音"
+        case .customZip: return "自定义词库"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .rimeIce: return "雾凇拼音"
+        case .rimeFrost: return "白霜拼音"
+        case .customZip: return "自定义词库"
         }
     }
 
