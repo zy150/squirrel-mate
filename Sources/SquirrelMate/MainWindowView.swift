@@ -3,87 +3,96 @@ import SquirrelMateCore
 
 struct MainWindowView: View {
     @Bindable var vm: AppViewModel
+    // Lazily mount panels on first visit and keep them alive for 0ms instant switching!
+    @State private var mountedPanels: Set<SidebarPanel> = [.schemas]
+
+    private var shouldShowPreview: Bool {
+        vm.selectedPanel == .appearance || vm.selectedPanel == .habits
+    }
 
     var body: some View {
         NavigationSplitView {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 205, ideal: 220, max: 250)
+                .navigationSplitViewColumnWidth(min: 176, ideal: 190, max: 220)
         } detail: {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
-                    // 1. Persistent Top Live WYSIWYG Candidate Bar Preview
-                    CandidateBarPreviewView(vm: vm)
+                    if shouldShowPreview {
+                        CandidateBarPreviewView(vm: vm)
+                    }
 
-                    // 2. Active Panel Content
-                    Group {
-                        switch vm.selectedPanel {
-                        case .schemas:
+                    // Keep mounted panels alive so switching tabs never tears down & rebuilds NSTableView Forms
+                    ZStack {
+                        if mountedPanels.contains(.schemas) {
                             SchemaAndDictPanel(vm: vm)
-                        case .appearance:
+                                .opacity(vm.selectedPanel == .schemas ? 1 : 0)
+                                .allowsHitTesting(vm.selectedPanel == .schemas)
+                        }
+                        if mountedPanels.contains(.appearance) {
                             AppearancePanel(vm: vm)
-                        case .habits:
+                                .opacity(vm.selectedPanel == .appearance ? 1 : 0)
+                                .allowsHitTesting(vm.selectedPanel == .appearance)
+                        }
+                        if mountedPanels.contains(.habits) {
                             TypingHabitsPanel(vm: vm)
-                        case .apps:
+                                .opacity(vm.selectedPanel == .habits ? 1 : 0)
+                                .allowsHitTesting(vm.selectedPanel == .habits)
+                        }
+                        if mountedPanels.contains(.apps) {
                             PerAppAsciiPanel(vm: vm)
-                        case .backups:
+                                .opacity(vm.selectedPanel == .apps ? 1 : 0)
+                                .allowsHitTesting(vm.selectedPanel == .apps)
+                        }
+                        if mountedPanels.contains(.backups) {
                             BackupAndPreviewPanel(vm: vm)
+                                .opacity(vm.selectedPanel == .backups ? 1 : 0)
+                                .allowsHitTesting(vm.selectedPanel == .backups)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // 3. Persistent Bottom Status & Deploy Bar
                     bottomDeployBar
                 }
 
-                // Floating Toast Banner
                 if let toast = vm.toastMessage {
                     toastOverlay(message: toast, isError: vm.toastIsError)
-                        .padding(.bottom, 64)
+                        .padding(.bottom, 62)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
-        .navigationTitle("鼠须管伴侣 SquirrelMate — \(vm.selectedPanel.title)")
+        .navigationTitle("鼠须管伴侣 · \(vm.selectedPanel.title)")
+        .onChange(of: vm.selectedPanel) { _, newPanel in
+            mountedPanels.insert(newPanel)
+        }
+        .onChange(of: vm.config) { _, _ in
+            vm.scheduleAutoDeployIfNeeded()
+        }
     }
 
     private var sidebarContent: some View {
         List(SidebarPanel.allCases, selection: $vm.selectedPanel) { panel in
-            Label {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text(panel.title)
-                        .font(.system(size: 13, weight: .medium))
-                    Text(panel.subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
-            } icon: {
-                Image(systemName: panel.iconName)
-                    .font(.system(size: 14, weight: .semibold))
-            }
-            .tag(panel)
+            Label(panel.title, systemImage: panel.iconName)
+                .font(.system(size: 13.5, weight: .medium))
+                .padding(.vertical, 3)
+                .tag(panel)
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Divider()
                 HStack(spacing: 6) {
                     Circle()
                         .fill(vm.diagnosis.squirrelInstalled ? Color.green : Color.orange)
                         .frame(width: 7, height: 7)
-                    Text(vm.diagnosis.squirrelInstalled
-                         ? "鼠须管 v\(vm.diagnosis.squirrelVersion ?? "1.x")"
-                         : "未安装鼠须管")
+                    Text(vm.diagnosis.squirrelInstalled ? "鼠须管已就绪" : "未安装鼠须管")
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                     Spacer()
                 }
-                Text("主方案：\(RimeSchemaCatalog.descriptor(for: vm.config.primarySchemaID).name)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
             .background(.bar)
         }
     }
@@ -92,52 +101,43 @@ struct MainWindowView: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 12) {
-                // Target Directory / Sandbox Indicator
-                Button {
-                    vm.selectedPanel = .backups
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: vm.isSandboxMode ? "flask.fill" : "folder.fill")
-                            .foregroundStyle(vm.isSandboxMode ? .orange : .secondary)
-                        Text(vm.isSandboxMode ? "沙盒隔离模式" : "~/Library/Rime")
-                            .font(.system(size: 11.5, weight: .semibold, design: vm.isSandboxMode ? .default : .monospaced))
-                            .foregroundStyle(vm.isSandboxMode ? .orange : .primary)
+                if vm.isSandboxMode {
+                    Button {
+                        vm.selectedPanel = .backups
+                    } label: {
+                        Label("沙盒测试中", systemImage: "flask.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                        (vm.isSandboxMode ? Color.orange.opacity(0.15) : Color.secondary.opacity(0.10)),
-                        in: Capsule()
-                    )
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                .help("点击管理目标配置目录与沙盒模式：\(vm.targetRimeDir.path)")
 
-                // Unsaved Changes Indicator
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(vm.hasUnsavedChanges ? Color.orange : Color.green)
                         .frame(width: 7, height: 7)
-                    Text(vm.hasUnsavedChanges ? "有待保存的更改" : "已与磁盘配置同步")
-                        .font(.system(size: 12))
+                    Text(vm.hasUnsavedChanges ? "有未保存的修改" : "已生效")
+                        .font(.system(size: 12.5))
                         .foregroundStyle(vm.hasUnsavedChanges ? .primary : .secondary)
                 }
 
                 Spacer()
 
-                if vm.selectedPanel != .backups {
-                    Button {
-                        vm.selectedPanel = .backups
-                    } label: {
-                        Label("YAML 预览", systemImage: "doc.text.magnifyingglass")
-                    }
-                    .controlSize(.regular)
-                }
+                Toggle("自动生效", isOn: $vm.autoDeployOnChange)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .help("开启后每次调整设置停顿 1 秒自动保存并重新部署鼠须管")
 
-                Button("恢复磁盘配置") {
-                    vm.revertUnsavedChanges()
+                if vm.hasUnsavedChanges {
+                    Button("还原") {
+                        vm.revertUnsavedChanges()
+                    }
+                    .disabled(vm.isDeploying)
                 }
-                .disabled(!vm.hasUnsavedChanges || vm.isDeploying)
 
                 Button {
                     Task { await vm.saveAndDeploy() }
@@ -146,13 +146,11 @@ struct MainWindowView: View {
                         if vm.isDeploying {
                             ProgressView()
                                 .controlSize(.small)
-                        } else {
-                            Image(systemName: vm.isSandboxMode ? "square.and.arrow.down.fill" : "bolt.horizontal.circle.fill")
                         }
-                        Text(vm.isSandboxMode ? "写入沙盒目录 (⌘S)" : "保存并重新部署 (⌘S)")
+                        Text(vm.isSandboxMode ? "写入沙盒" : "保存并生效")
                             .fontWeight(.semibold)
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(vm.isDeploying)

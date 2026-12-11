@@ -32,10 +32,10 @@ struct CandidateBarPreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top Control Strip
+            // Clean Top Control Strip
             HStack(spacing: 10) {
-                Label("实时候选栏预览", systemImage: "eye.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
+                Label("实时预览", systemImage: "eye.fill")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
 
                 Text(scheme.name)
@@ -44,81 +44,37 @@ struct CandidateBarPreviewView: View {
                     .padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
 
-                if !vm.previewCollapsed {
-                    Divider().frame(height: 14)
-
-                    HStack(spacing: 4) {
-                        ForEach(PreviewTestPreset.all) { preset in
-                            Button {
-                                vm.previewPreedit = preset.preedit
-                                vm.previewCandidates = preset.candidates
-                            } label: {
-                                Text(preset.label)
-                                    .font(.system(size: 11, weight: vm.previewPreedit == preset.preedit ? .semibold : .regular))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2.5)
-                                    .background(
-                                        vm.previewPreedit == preset.preedit
-                                            ? Color.accentColor.opacity(0.18)
-                                            : Color.secondary.opacity(0.08),
-                                        in: Capsule()
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    TextField("测试拼音", text: $vm.previewPreedit)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(width: 115)
-                }
-
                 Spacer()
 
                 // Light / Dark Preview Toggle
                 HStack(spacing: 2) {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { vm.previewDarkMode = false }
+                        withAnimation(.easeInOut(duration: 0.16)) { vm.previewDarkMode = false }
                     } label: {
                         Label("浅色", systemImage: "sun.max.fill")
                             .font(.system(size: 11.5, weight: !vm.previewDarkMode ? .semibold : .regular))
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
+                            .padding(.vertical, 3)
                             .background(!vm.previewDarkMode ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
 
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { vm.previewDarkMode = true }
+                        withAnimation(.easeInOut(duration: 0.16)) { vm.previewDarkMode = true }
                     } label: {
                         Label("深色", systemImage: "moon.stars.fill")
                             .font(.system(size: 11.5, weight: vm.previewDarkMode ? .semibold : .regular))
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
+                            .padding(.vertical, 3)
                             .background(vm.previewDarkMode ? Color.accentColor.opacity(0.22) : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(2)
                 .background(.quaternary.opacity(0.6), in: Capsule())
-
-                Button {
-                    withAnimation(.spring(duration: 0.22)) {
-                        vm.previewCollapsed.toggle()
-                    }
-                } label: {
-                    Image(systemName: vm.previewCollapsed ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(vm.previewCollapsed ? "展开实时候选栏预览" : "收起紧凑预览条")
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .background(.bar)
 
             if !vm.previewCollapsed {

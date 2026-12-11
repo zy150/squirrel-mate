@@ -8,10 +8,10 @@ public enum BackupKind: String, Codable, Sendable {
 
     public var displayTitle: String {
         switch self {
-        case .configPatch: return "保存前自动快照"
-        case .manual: return "手动全量备份"
-        case .fullBeforeInstall: return "安装词库前全量备份"
-        case .beforeRestore: return "恢复前防悔快照"
+        case .configPatch: return "自动备份"
+        case .manual: return "手动备份"
+        case .fullBeforeInstall: return "装词库前备份"
+        case .beforeRestore: return "恢复前备份"
         }
     }
 

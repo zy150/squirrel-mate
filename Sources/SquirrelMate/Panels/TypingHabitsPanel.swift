@@ -3,188 +3,179 @@ import SquirrelMateCore
 
 struct TypingHabitsPanel: View {
     @Bindable var vm: AppViewModel
+    @State private var showFuzzyPinyin: Bool = false
+    @State private var showTypoCorrection: Bool = false
 
     var body: some View {
         Form {
-            // 1. Candidate Count, Dynamic Width & Key Switching
+            // 1. Core Everyday Habits
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("每页候选词个数 (menu/page_size)")
+                        Text("每页显示候选词数量")
                             .font(.body.weight(.medium))
                         Spacer()
-                        Text("当前：\(vm.config.pageSize) 个")
-                            .font(.system(.subheadline, design: .monospaced))
+                        Text("\(vm.config.pageSize) 个")
+                            .font(.callout.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
                     }
 
                     Picker("每页候选词数量", selection: $vm.config.pageSize) {
-                        Text("4 极简").tag(4)
-                        Text("5 经典").tag(5)
-                        Text("6 适中").tag(6)
-                        Text("7 黄金推荐").tag(7)
-                        Text("8 宽屏").tag(8)
-                        Text("9 满载").tag(9)
+                        ForEach(4...9, id: \.self) { count in
+                            Text("\(count) 个").tag(count)
+                        }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-
-                    Text("提示：5 个框体紧凑，7 个大幅减少翻页频率，9 个单页信息量最大（上方预览栏已实时同步数量）。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
 
-                Picker("候选窗口宽度策略 (memorize_size)", selection: $vm.config.memorizeSize) {
-                    Text("跟随候选词长短自然伸缩（紧凑不留空白 · 横排强烈推荐）").tag(false)
-                    Text("贴近屏幕边缘时记忆最大宽度（减少贴边打字时的窗口跳动）").tag(true)
-                }
-
-                Picker("左 Shift 键中英切换行为", selection: $vm.config.leftShiftBehavior) {
-                    ForEach(ShiftSwitchBehavior.allCases) { behavior in
-                        Text(behavior.title).tag(behavior)
+                Toggle(isOn: Binding(
+                    get: { !vm.config.memorizeSize },
+                    set: { vm.config.memorizeSize = !$0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("候选框宽度跟随内容自动伸缩")
+                        Text("开启后像苹果/微信输入法一样紧凑贴合，不留多余空白。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
                 Toggle(isOn: $vm.config.enableCommaPeriodPaging) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("同时启用逗号 ( , ) 与句号 ( . ) 翻页")
-                        Text("默认已支持减号 ( - ) / 等号 ( = ) 翻页；开启后与传统拼音输入法习惯一致。")
+                        Text("使用逗号 ( , ) 和句号 ( . ) 翻页")
+                        Text("除默认的减号 ( - ) / 等号 ( = ) 外，额外支持逗号句号翻页。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker("左 Shift 键切换中英文", selection: $vm.config.leftShiftBehavior) {
+                    ForEach(ShiftSwitchBehavior.allCases) { behavior in
+                        Text(behavior.title).tag(behavior)
                     }
                 }
 
                 Toggle(isOn: $vm.config.enableWanxiangGrammar) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("启用万象离线语法大模型上下文整句重排")
+                        Text("启用离线语法模型提升长句准确率")
                         Text(vm.diagnosis.wanxiangGramInstalled
-                             ? "已安装本地模型 (\(vm.diagnosis.formattedGramSize))，显著减少长句选词翻页"
-                             : "需先在「词库与方案」页面一键下载或导入 wanxiang-lts-zh-hans.gram（100% 本地离线）")
+                             ? "已安装本地模型，连打整句更准确"
+                             : "需先在「快速开始」页面下载离线语法模型")
                             .font(.caption)
                             .foregroundStyle(vm.diagnosis.wanxiangGramInstalled ? Color.secondary : Color.orange)
                     }
                 }
             } header: {
-                Text("候选栏与按键习惯")
+                Text("常用设置")
             }
 
-            // 2. Fuzzy Pinyin (8 Bidirectional Groups)
+            // 2. Fuzzy Pinyin (Whole-row clickable disclosure)
             Section {
-                if vm.config.isPrimaryDoublePinyin {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(.blue)
-                        Text("当前主方案为双拼模式（\(vm.config.primarySchemaID)）。以下全拼模糊音与拼写纠错规则将写入雾凇全拼补丁 rime_ice.custom.yaml 备用。")
+                ClickableDisclosure(
+                    title: "模糊音设置（平翘舌 / 前后鼻音）",
+                    badge: vm.config.enabledFuzzyGroups.isEmpty ? "未开启" : "已开 \(vm.config.enabledFuzzyGroups.count) 项",
+                    badgeAccent: !vm.config.enabledFuzzyGroups.isEmpty,
+                    isExpanded: $showFuzzyPinyin
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("只勾选你平时容易读混的音即可，开太多会增加干扰候选词。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if !vm.config.enabledFuzzyGroups.isEmpty {
+                                Button("全部关闭") {
+                                    vm.config.enabledFuzzyGroups.removeAll()
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            ForEach(FuzzyPinyinGroup.allCases) { group in
+                                fuzzyRow(group)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Typo Correction (Whole-row clickable disclosure)
+            Section {
+                ClickableDisclosure(
+                    title: "手滑按反纠错（如 hao 按成 hoa）",
+                    badge: vm.config.enabledExtendedTypoGroups.isEmpty ? "默认" : "已开 \(vm.config.enabledExtendedTypoGroups.count) 项",
+                    badgeAccent: !vm.config.enabledExtendedTypoGroups.isEmpty,
+                    isExpanded: $showTypoCorrection
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("打字太快左右手按反字母时，自动纠正为正确拼音：")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    }
-                }
 
-                HStack {
-                    Text("按需开启容易混淆的声母或前后鼻音（双向成对生效）：")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("全开平翘舌") {
-                        vm.config.enabledFuzzyGroups.formUnion([.zh_z, .ch_c, .sh_s])
-                    }
-                    .controlSize(.small)
-                    Button("全开前后鼻音") {
-                        vm.config.enabledFuzzyGroups.formUnion([.an_ang, .en_eng, .in_ing])
-                    }
-                    .controlSize(.small)
-                    Button("全部关闭") {
-                        vm.config.enabledFuzzyGroups.removeAll()
-                    }
-                    .controlSize(.small)
-                }
-
-                ForEach(FuzzyPinyinGroup.allCases) { group in
-                    Toggle(isOn: Binding(
-                        get: { vm.config.enabledFuzzyGroups.contains(group) },
-                        set: { on in
-                            if on { vm.config.enabledFuzzyGroups.insert(group) }
-                            else { vm.config.enabledFuzzyGroups.remove(group) }
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(group.title)
-                                    .font(.body.weight(.medium))
-                                Text(group.isInitialConsonant ? "声母" : "韵母")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(.quaternary, in: Capsule())
-                            }
-                            Text(group.exampleText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        ForEach(ExtendedTypoGroup.allCases) { group in
+                            typoRow(group)
                         }
                     }
                 }
-            } header: {
-                Text("模糊音辅助（共 8 组声母 / 前后鼻音）")
-            }
-
-            // 3. Typo Auto-Correction
-            Section {
-                ForEach(BuiltInTypoGroup.allCases) { group in
-                    Toggle(isOn: Binding(
-                        get: { vm.config.enabledBuiltInTypoGroups.contains(group) },
-                        set: { on in
-                            if on { vm.config.enabledBuiltInTypoGroups.insert(group) }
-                            else { vm.config.enabledBuiltInTypoGroups.remove(group) }
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(group.title)
-                                    .font(.body.weight(.medium))
-                                Text("雾凇内置安全纠错")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.12), in: Capsule())
-                            }
-                            Text(group.exampleText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                ForEach(ExtendedTypoGroup.allCases) { group in
-                    Toggle(isOn: Binding(
-                        get: { vm.config.enabledExtendedTypoGroups.contains(group) },
-                        set: { on in
-                            if on { vm.config.enabledExtendedTypoGroups.insert(group) }
-                            else { vm.config.enabledExtendedTypoGroups.remove(group) }
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(group.title)
-                                    .font(.body.weight(.medium))
-                                Text("进阶扩展容错")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Color.orange.opacity(0.12), in: Capsule())
-                            }
-                            Text(group.exampleText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            } header: {
-                Text("高速盲打手滑自动纠错 (speller/algebra)")
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private func fuzzyRow(_ group: FuzzyPinyinGroup) -> some View {
+        let isOn = vm.config.enabledFuzzyGroups.contains(group)
+        Toggle(isOn: Binding(
+            get: { isOn },
+            set: { enabled in
+                if enabled {
+                    vm.config.enabledFuzzyGroups.insert(group)
+                } else {
+                    vm.config.enabledFuzzyGroups.remove(group)
+                }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(group.title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(group.exampleText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(7)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isOn ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.04))
+        )
+    }
+
+    @ViewBuilder
+    private func typoRow(_ group: ExtendedTypoGroup) -> some View {
+        let isOn = vm.config.enabledExtendedTypoGroups.contains(group)
+        Toggle(isOn: Binding(
+            get: { isOn },
+            set: { enabled in
+                if enabled {
+                    vm.config.enabledExtendedTypoGroups.insert(group)
+                } else {
+                    vm.config.enabledExtendedTypoGroups.remove(group)
+                }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(group.title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(group.exampleText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 }

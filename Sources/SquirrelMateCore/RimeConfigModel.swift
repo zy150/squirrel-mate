@@ -9,6 +9,8 @@ public struct EnvironmentDiagnosis: Equatable, Sendable {
     public var isSandboxMode: Bool
     public var rimeIceInstalled: Bool
     public var rimeIceVersion: String?
+    public var rimeFrostInstalled: Bool
+    public var installedDictName: String?
     public var wanxiangGramInstalled: Bool
     public var wanxiangGramSizeBytes: Int64
 
@@ -21,6 +23,8 @@ public struct EnvironmentDiagnosis: Equatable, Sendable {
         isSandboxMode: Bool = false,
         rimeIceInstalled: Bool = false,
         rimeIceVersion: String? = nil,
+        rimeFrostInstalled: Bool = false,
+        installedDictName: String? = nil,
         wanxiangGramInstalled: Bool = false,
         wanxiangGramSizeBytes: Int64 = 0
     ) {
@@ -32,6 +36,8 @@ public struct EnvironmentDiagnosis: Equatable, Sendable {
         self.isSandboxMode = isSandboxMode
         self.rimeIceInstalled = rimeIceInstalled
         self.rimeIceVersion = rimeIceVersion
+        self.rimeFrostInstalled = rimeFrostInstalled
+        self.installedDictName = installedDictName
         self.wanxiangGramInstalled = wanxiangGramInstalled
         self.wanxiangGramSizeBytes = wanxiangGramSizeBytes
     }

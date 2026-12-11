@@ -32,6 +32,22 @@ public enum RimeConfigManager {
             rimeIceVer = parsed.resolvePath("schema/version")?.stringValue
         }
 
+        let rimeFrostExists = fm.fileExists(atPath: rimeDir.appendingPathComponent("rime_frost.schema.yaml").path)
+            || fm.fileExists(atPath: rimeDir.appendingPathComponent("cn_dicts_d").path)
+        let lufsExists = fm.fileExists(atPath: rimeDir.appendingPathComponent("lufs_pinyin.schema.yaml").path)
+
+        let detectedDictName: String? = {
+            if rimeFrostExists { return "白霜拼音" }
+            if rimeIceExists { return "雾凇拼音" }
+            if lufsExists { return "Lufs 方案" }
+            if rimeDirExists,
+               let files = try? fm.contentsOfDirectory(atPath: rimeDir.path),
+               files.contains(where: { $0.hasSuffix(".schema.yaml") }) {
+                return "自定义词库"
+            }
+            return nil
+        }()
+
         let gramURL = rimeDir.appendingPathComponent(wanxiangGramFileName)
         var gramExists = false
         var gramSize: Int64 = 0
@@ -51,6 +67,8 @@ public enum RimeConfigManager {
             isSandboxMode: isSandbox,
             rimeIceInstalled: rimeIceExists,
             rimeIceVersion: rimeIceVer,
+            rimeFrostInstalled: rimeFrostExists,
+            installedDictName: detectedDictName,
             wanxiangGramInstalled: gramExists,
             wanxiangGramSizeBytes: gramSize
         )

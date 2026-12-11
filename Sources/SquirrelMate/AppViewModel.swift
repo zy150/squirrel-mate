@@ -15,11 +15,11 @@ public enum SidebarPanel: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .schemas: return "词库与方案"
-        case .appearance: return "外观与皮肤"
-        case .habits: return "打字习惯与模糊音"
-        case .apps: return "应用自动英文"
-        case .backups: return "备份与补丁预览"
+        case .schemas: return "快速开始"
+        case .appearance: return "外观皮肤"
+        case .habits: return "打字习惯"
+        case .apps: return "自动英文"
+        case .backups: return "备份与高级"
         }
     }
 
@@ -73,9 +73,22 @@ public struct PreviewTestPreset: Identifiable, Equatable, Sendable {
 @Observable
 public final class AppViewModel {
     private static let sandboxDefaultsKey = "SquirrelMate.UISandboxPath"
+    private static let onboardingDismissedKey = "SquirrelMate.OnboardingDismissed"
+    private static let autoDeployKey = "SquirrelMate.AutoDeployOnChange"
+    private static let iCloudSyncKey = "SquirrelMate.UseICloudSync"
+    private static let autoCleanSandboxKey = "SquirrelMate.AutoCleanSandboxOnQuit"
 
     // Navigation & Preview
     public var selectedPanel: SidebarPanel = .schemas
+    public var showBeginnerGuide: Bool = !UserDefaults.standard.bool(forKey: "SquirrelMate.OnboardingDismissed")
+    public var autoDeployOnChange: Bool = UserDefaults.standard.bool(forKey: "SquirrelMate.AutoDeployOnChange") {
+        didSet { UserDefaults.standard.set(autoDeployOnChange, forKey: Self.autoDeployKey) }
+    }
+    public var autoCleanSandboxOnQuit: Bool = (UserDefaults.standard.object(forKey: "SquirrelMate.AutoCleanSandboxOnQuit") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(autoCleanSandboxOnQuit, forKey: Self.autoCleanSandboxKey) }
+    }
+    public var useICloudSync: Bool = UserDefaults.standard.bool(forKey: "SquirrelMate.UseICloudSync")
+    private var autoDeployTask: Task<Void, Never>?
     public var previewDarkMode: Bool = false
     public var previewCollapsed: Bool = false
     public var previewPreedit: String = PreviewTestPreset.all[0].preedit
@@ -89,6 +102,7 @@ public final class AppViewModel {
 
     // Core configuration state
     public var config: RimeConfigState
+    public var baselineConfig: RimeConfigState
     public var baselinePatches: GeneratedPatchFiles
 
     // System catalogs
@@ -96,9 +110,12 @@ public final class AppViewModel {
     public var scannedApps: [ScannedApplication] = []
     public var isScanningApps: Bool = false
     public var snapshots: [BackupSnapshot] = []
+    public var profiles: [ConfigProfile] = []
+    public var customPhrases: [CustomPhraseEntry] = []
 
     // Installer & downloader state
-    public var rimeIceSource: RimeIceDownloadSource = .njuMirror
+    public var selectedDictPackage: DictionaryPackageOption = .rimeIce
+    public var rimeIceSource: RimeIceDownloadSource = .githubOfficial
     public var rimeIceCustomURL: String = RimeIceDownloadSource.customMirror.defaultURLString
     public var preserveCustomOnInstall: Bool = true
     public var isInstallingRimeIce: Bool = false
@@ -106,7 +123,7 @@ public final class AppViewModel {
     public var rimeIceStatusMessage: String?
     private var rimeIceDownloader: FileDownloader?
 
-    public var wanxiangSource: WanxiangDownloadSource = .njuMirror
+    public var wanxiangSource: WanxiangDownloadSource = .githubOfficial
     public var wanxiangCustomURL: String = WanxiangDownloadSource.customMirror.defaultURLString
     public var isInstallingWanxiang: Bool = false
     public var wanxiangProgress: DownloadProgress?
@@ -119,18 +136,29 @@ public final class AppViewModel {
     public var toastIsError: Bool = false
     private var toastDismissTask: Task<Void, Never>?
 
-    public let backupManager: BackupManager
+    public var backupManager: BackupManager
+    public var profileStore: ProfileStore
 
-    public init(backupManager: BackupManager = BackupManager()) {
-        self.backupManager = backupManager
+    public init(backupManager: BackupManager? = nil, profileStore: ProfileStore? = nil) {
+        let initialICloud = UserDefaults.standard.bool(forKey: Self.iCloudSyncKey) && CloudSyncPaths.isICloudDriveAvailable
+        self.useICloudSync = initialICloud
+        self.backupManager = backupManager ?? BackupManager(backupsRoot: CloudSyncPaths.backupsDirectory(useICloud: initialICloud))
+        self.profileStore = profileStore ?? ProfileStore(fileURL: CloudSyncPaths.profilesFileURL(useICloud: initialICloud))
         let envSandbox = SquirrelDeployService.environmentSandboxDirectory
         self.isLockedByEnvVar = (envSandbox != nil)
 
         var storedUISandbox: URL? = nil
+        let autoClean = (UserDefaults.standard.object(forKey: Self.autoCleanSandboxKey) as? Bool) ?? true
         if envSandbox == nil,
            let savedPath = UserDefaults.standard.string(forKey: Self.sandboxDefaultsKey),
            !savedPath.isEmpty {
-            storedUISandbox = URL(fileURLWithPath: savedPath).standardizedFileURL
+            let candidate = URL(fileURLWithPath: savedPath).standardizedFileURL
+            if autoClean && candidate.path == Self.managedTempSandboxDir.path {
+                try? FileManager.default.removeItem(at: candidate)
+                UserDefaults.standard.removeObject(forKey: Self.sandboxDefaultsKey)
+            } else {
+                storedUISandbox = candidate
+            }
         }
         self.uiSandboxOverride = storedUISandbox
 
@@ -142,8 +170,11 @@ public final class AppViewModel {
 
         let loadedConfig = RimeConfigManager.loadConfig(from: resolvedDir)
         self.config = loadedConfig
+        self.baselineConfig = loadedConfig
         self.baselinePatches = RimeConfigManager.generatePatches(for: loadedConfig)
-        self.snapshots = backupManager.listSnapshots()
+        self.snapshots = self.backupManager.listSnapshots()
+        self.profiles = self.profileStore.loadProfiles()
+        self.customPhrases = CustomPhraseStore.load(from: resolvedDir)
 
         // Match system appearance initially for preview
         let isDarkSystem = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -166,7 +197,7 @@ public final class AppViewModel {
     }
 
     public var hasUnsavedChanges: Bool {
-        currentPatches != baselinePatches
+        config != baselineConfig
     }
 
     public var activePreviewScheme: RimeColorScheme {
@@ -184,8 +215,92 @@ public final class AppViewModel {
         diagnosis = RimeConfigManager.diagnoseEnvironment(rimeDir: targetRimeDir, isSandbox: isSandbox)
         let loaded = RimeConfigManager.loadConfig(from: targetRimeDir)
         config = loaded
+        baselineConfig = loaded
         baselinePatches = RimeConfigManager.generatePatches(for: loaded)
         snapshots = backupManager.listSnapshots()
+        customPhrases = CustomPhraseStore.load(from: targetRimeDir)
+    }
+
+    public func dismissBeginnerGuide() {
+        showBeginnerGuide = false
+        UserDefaults.standard.set(true, forKey: Self.onboardingDismissedKey)
+    }
+
+    public func scheduleAutoDeployIfNeeded() {
+        guard autoDeployOnChange, hasUnsavedChanges, !isDeploying else { return }
+        autoDeployTask?.cancel()
+        autoDeployTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, self.autoDeployOnChange, self.hasUnsavedChanges, !self.isDeploying else { return }
+            await self.saveAndDeploy()
+        }
+    }
+
+    public func setICloudSync(_ enabled: Bool) {
+        if enabled && !CloudSyncPaths.isICloudDriveAvailable {
+            showToast("未检测到已登录的 iCloud Drive，请在系统设置中先开启 iCloud 云盘。", isError: true)
+            useICloudSync = false
+            return
+        }
+        useICloudSync = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.iCloudSyncKey)
+        backupManager = BackupManager(backupsRoot: CloudSyncPaths.backupsDirectory(useICloud: enabled))
+        profileStore = ProfileStore(fileURL: CloudSyncPaths.profilesFileURL(useICloud: enabled))
+        snapshots = backupManager.listSnapshots()
+        profiles = profileStore.loadProfiles()
+        showToast(enabled ? "☁️ 已切换至 iCloud Drive 同步备份与预设" : "已切换回本机 Application Support 目录")
+    }
+
+    public func openSystemKeyboardSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func openSquirrelInstallerDownload() {
+        if let url = URL(string: "https://github.com/rime/squirrel/releases/latest") {
+            NSWorkspace.shared.open(url)
+        }
+        showToast("已打开鼠须管官方下载页，下载 .pkg 双击安装即可")
+    }
+
+    public func copyActiveSkinYAMLToClipboard() {
+        let scheme = activePreviewScheme
+        let yaml = ThemeYAMLCodec.exportYAML(
+            scheme: scheme,
+            fontFace: config.fontFace,
+            fontPoint: config.fontPoint,
+            labelFontPoint: config.labelFontPoint,
+            commentFontPoint: config.commentFontPoint,
+            cornerRadius: config.cornerRadius,
+            hilitedCornerRadius: config.hilitedCornerRadius,
+            layout: config.candidateLayout,
+            inlinePreedit: config.inlinePreedit
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(yaml, forType: .string)
+        showToast("已复制「\(scheme.name)」皮肤 YAML，可直接发给朋友或贴到社区分享")
+    }
+
+    public func importCommunitySkinYAML(_ rawText: String, applyToDark: Bool) throws {
+        let imported = try ThemeYAMLCodec.importScheme(from: rawText)
+        config.schemes[imported.id] = imported
+        if applyToDark {
+            config.darkSchemeID = imported.id
+            previewDarkMode = true
+        } else {
+            config.lightSchemeID = imported.id
+            previewDarkMode = false
+        }
+        if let ff = imported.fontFace {
+            config.fontFace = ff
+        }
+        if let fp = imported.fontPoint {
+            config.fontPoint = fp
+        }
+        config.cornerRadius = imported.cornerRadius
+        config.hilitedCornerRadius = imported.hilitedCornerRadius
+        showToast("✅ 已导入皮肤「\(imported.name)」并切换预览，点击「保存并生效」应用")
     }
 
     public func revertUnsavedChanges() {
@@ -322,9 +437,7 @@ public final class AppViewModel {
 
     public func downloadAndInstallRimeIce() async {
         guard !isInstallingRimeIce else { return }
-        let urlStr = (rimeIceSource == .customMirror)
-            ? rimeIceCustomURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            : rimeIceSource.defaultURLString
+        let urlStr = selectedDictPackage.downloadURL(for: rimeIceSource, customURL: rimeIceCustomURL)
 
         guard let url = URL(string: urlStr), url.scheme?.hasPrefix("http") == true else {
             showToast("请输入有效的 https:// 下载地址", isError: true)
@@ -540,9 +653,143 @@ public final class AppViewModel {
         do {
             try backupManager.deleteSnapshot(snapshot)
             snapshots = backupManager.listSnapshots()
-            showToast("已删除旧快照 \(snapshot.id)")
+            showToast("已删除备份")
         } catch {
             showToast("删除失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func deleteAllSnapshots() {
+        for snap in snapshots {
+            try? backupManager.deleteSnapshot(snap)
+        }
+        snapshots = backupManager.listSnapshots()
+        showToast("已清空全部备份")
+    }
+
+    // MARK: - Model Uninstall, Factory Reset, Custom Profiles & Phrases
+
+    public func uninstallWanxiangGram() {
+        do {
+            let removed = try RimeInstallerService.uninstallWanxiangGram(in: targetRimeDir)
+            config.enableWanxiangGrammar = false
+            let isSandbox = SquirrelDeployService.isSandboxDirectory(targetRimeDir)
+            diagnosis = RimeConfigManager.diagnoseEnvironment(rimeDir: targetRimeDir, isSandbox: isSandbox)
+            if removed {
+                showToast("已卸载离线语法模型并释放空间，点击「保存并生效」即可完成更新")
+            } else {
+                showToast("当前目录未安装离线语法模型")
+            }
+        } catch {
+            showToast("卸载模型失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func uninstallInstalledDictionary() {
+        do {
+            _ = try RimeInstallerService.uninstallDictionary(in: targetRimeDir, backupManager: backupManager)
+            reloadFromDisk()
+            showToast("已卸载当前词库（已自动留存备份并保留你的个人词频）")
+        } catch {
+            showToast("卸载词库失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func resetToFactoryDefaults() {
+        _ = try? backupManager.createSnapshot(
+            from: targetRimeDir,
+            kind: .manual,
+            note: "重置默认配置前自动备份"
+        )
+        snapshots = backupManager.listSnapshots()
+
+        var fresh = RimeConfigState()
+        fresh.primarySchemaID = diagnosis.rimeIceInstalled ? "rime_ice" : "luna_pinyin_simp"
+        fresh.enableWanxiangGrammar = diagnosis.wanxiangGramInstalled
+        fresh.baseRimeIceAlgebra = config.baseRimeIceAlgebra
+        config = fresh
+        showToast("已恢复为推荐初始配置（已自动留存备份），点击右下角「保存并生效」应用")
+    }
+
+    public func saveCurrentAsProfile(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let newProfile = ConfigProfile(name: trimmed, from: config)
+        var updated = profiles
+        updated.insert(newProfile, at: 0)
+        do {
+            try profileStore.saveProfiles(updated)
+            profiles = updated
+            showToast("已保存配置预设「\(trimmed)」")
+        } catch {
+            showToast("保存预设失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func applyProfile(_ profile: ConfigProfile) {
+        profile.apply(to: &config)
+        showToast("已载入预设「\(profile.name)」，点击右下角「保存并生效」应用")
+    }
+
+    public func deleteProfile(_ profile: ConfigProfile) {
+        let updated = profiles.filter { $0.id != profile.id }
+        do {
+            try profileStore.saveProfiles(updated)
+            profiles = updated
+            showToast("已删除预设「\(profile.name)」")
+        } catch {
+            showToast("删除预设失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func addCustomPhrase(text: String, code: String) {
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanText.isEmpty && !cleanCode.isEmpty else { return }
+        var updated = customPhrases
+        updated.insert(CustomPhraseEntry(text: cleanText, code: cleanCode, weight: 100), at: 0)
+        do {
+            try CustomPhraseStore.save(updated, to: targetRimeDir)
+            customPhrases = updated
+            showToast("已添加自定义词条「\(cleanText)」，保存并生效后即可打出")
+        } catch {
+            showToast("写入 custom_phrase.txt 失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func removeCustomPhrase(_ entry: CustomPhraseEntry) {
+        let updated = customPhrases.filter { $0.id != entry.id }
+        do {
+            try CustomPhraseStore.save(updated, to: targetRimeDir)
+            customPhrases = updated
+            showToast("已移除词条「\(entry.text)」")
+        } catch {
+            showToast("更新 custom_phrase.txt 失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public static var managedTempSandboxDir: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport.appendingPathComponent("SquirrelMate/SandboxRime").standardizedFileURL
+    }
+
+    public func createFreshEmptySandbox() {
+        guard !isLockedByEnvVar else {
+            showToast("当前由环境变量 SQUIRREL_MATE_RIME_DIR 锁定沙盒路径", isError: true)
+            return
+        }
+        let sandboxDir = Self.managedTempSandboxDir
+        let fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: sandboxDir.path) {
+                try fm.removeItem(at: sandboxDir)
+            }
+            try fm.createDirectory(at: sandboxDir, withIntermediateDirectories: true)
+            switchTargetDirectory(to: sandboxDir)
+            showToast("🧪 已创建全新空白沙盒（模拟零配置新用户）")
+        } catch {
+            showToast("创建空白沙盒失败：\(error.localizedDescription)", isError: true)
         }
     }
 
@@ -551,15 +798,22 @@ public final class AppViewModel {
             showToast("当前由环境变量 SQUIRREL_MATE_RIME_DIR 锁定沙盒路径", isError: true)
             return
         }
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let sandboxDir = appSupport.appendingPathComponent("SquirrelMate/SandboxRime").standardizedFileURL
+        let sandboxDir = Self.managedTempSandboxDir
         do {
             try SquirrelDeployService.cloneConfigToSandbox(from: targetRimeDir, to: sandboxDir)
             switchTargetDirectory(to: sandboxDir)
-            showToast("🧪 已克隆并切换至安全测试沙盒目录")
+            showToast("🧪 已克隆当前配置并切换至测试沙盒")
         } catch {
             showToast("创建沙盒失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func cleanupManagedSandboxOnQuitIfNeeded() {
+        guard autoCleanSandboxOnQuit, !isLockedByEnvVar else { return }
+        let tempPath = Self.managedTempSandboxDir.path
+        if targetRimeDir.standardizedFileURL.path == tempPath {
+            try? FileManager.default.removeItem(atPath: tempPath)
+            UserDefaults.standard.removeObject(forKey: Self.sandboxDefaultsKey)
         }
     }
 

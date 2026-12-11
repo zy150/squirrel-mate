@@ -9,9 +9,9 @@ public enum RimeIceDownloadSource: String, CaseIterable, Identifiable, Sendable 
 
     public var title: String {
         switch self {
-        case .njuMirror: return "国内镜像加速（南京大学开源镜像站 · 推荐）"
-        case .githubOfficial: return "GitHub 官方源（iDvel/rime-ice）"
-        case .customMirror: return "自定义镜像 / 直链 URL"
+        case .githubOfficial: return "GitHub 官方源"
+        case .njuMirror: return "国内镜像（南大）"
+        case .customMirror: return "自定义链接"
         }
     }
 
@@ -36,9 +36,9 @@ public enum WanxiangDownloadSource: String, CaseIterable, Identifiable, Sendable
 
     public var title: String {
         switch self {
-        case .njuMirror: return "国内镜像加速（南京大学开源镜像站 · 推荐）"
-        case .githubOfficial: return "GitHub 官方源（amzxyz/RIME-LMDG）"
-        case .customMirror: return "自定义 GitHub 加速直链"
+        case .githubOfficial: return "GitHub 官方源"
+        case .njuMirror: return "国内镜像（南大）"
+        case .customMirror: return "自定义链接"
         }
     }
 
@@ -104,7 +104,7 @@ public enum InstallerError: LocalizedError, Equatable, Sendable {
         case .unzipFailed(let msg):
             return "解压压缩包失败：\(msg)"
         case .invalidRimeIceArchive:
-            return "压缩包校验未通过：未在压缩包内找到 rime_ice.schema.yaml 与 default.yaml，请确认选择的是雾凇拼音 full.zip。"
+            return "压缩包校验未通过：未在压缩包内找到 default.yaml 及任何 *.schema.yaml 方案文件，请确认选择的是有效的 Rime 词库压缩包。"
         case .invalidGramFile(let msg):
             return "无效的语法模型文件：\(msg)"
         }
@@ -399,8 +399,11 @@ public enum RimeInstallerService {
     private static func findRimeIceRoot(in dir: URL) -> URL? {
         let fm = FileManager.default
         let hasRequired: (URL) -> Bool = { candidate in
-            fm.fileExists(atPath: candidate.appendingPathComponent("rime_ice.schema.yaml").path)
-                && fm.fileExists(atPath: candidate.appendingPathComponent("default.yaml").path)
+            guard fm.fileExists(atPath: candidate.appendingPathComponent("default.yaml").path),
+                  let items = try? fm.contentsOfDirectory(atPath: candidate.path) else {
+                return false
+            }
+            return items.contains { $0.hasSuffix(".schema.yaml") }
         }
 
         if hasRequired(dir) {

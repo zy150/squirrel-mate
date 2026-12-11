@@ -4,6 +4,8 @@ import SquirrelMateCore
 
 @MainActor
 final class SquirrelMateAppDelegate: NSObject, NSApplicationDelegate {
+    weak var viewModel: AppViewModel?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -11,6 +13,37 @@ final class SquirrelMateAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let vm = viewModel, vm.hasUnsavedChanges else {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.messageText = "还有未生效的修改"
+        alert.informativeText = "你刚刚调整了输入法配置但尚未点击「保存并生效」，退出前要先保存吗？"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "保存并退出")
+        alert.addButton(withTitle: "放弃修改并退出")
+        alert.addButton(withTitle: "取消")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            Task { @MainActor in
+                await vm.saveAndDeploy()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        case .alertSecondButtonReturn:
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        viewModel?.cleanupManagedSandboxOnQuitIfNeeded()
     }
 }
 
@@ -23,6 +56,9 @@ struct SquirrelMateApp: App {
         WindowGroup("鼠须管伴侣 SquirrelMate") {
             MainWindowView(vm: viewModel)
                 .frame(minWidth: 960, minHeight: 660)
+                .onAppear {
+                    appDelegate.viewModel = viewModel
+                }
         }
         .defaultSize(width: 1080, height: 750)
         .commands {
